@@ -16,16 +16,242 @@ Globals:
     Cors:
       AllowOrigin: "'*'"
       AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
-      AllowHeaders: "'Content-Type,x-filename'"
+      AllowHeaders: "'Content-Type,x-filename,Authorization'"
+    # Cognito authorizer protects all endpoints by default
+    Auth:
+      DefaultAuthorizer: CognitoAuthorizer
+      AddDefaultAuthorizerToCorsPreflight: false
+      Authorizers:
+        CognitoAuthorizer:
+          UserPoolArn: !GetAtt UserPool.Arn
 
 Resources:
 
   # ============================================
-  # LAMBDA FUNCTIONS (with least-privilege IAM)
+  # AUTHENTICATION (Cognito)
+  # ============================================
+
+  # Cognito User Pool - stores user accounts (handles sign up, sign in, passwords)
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: task-tracker-users
+      # Users sign in with email
+      UsernameAttributes:
+        - email
+      # Auto-verify email on sign up
+      AutoVerifiedAttributes:
+        - email
+      # Password requirements
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      # User attributes
+      Schema:
+        - Name: email
+          Required: true
+          Mutable: true
+        - Name: name
+          Required: false
+          Mutable: true
+
+  # User Pool Client - the "app" that connects to the user pool
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: task-tracker-app
+      UserPoolId: !Ref UserPool
+      # No secret needed for public clients (SPAs, mobile apps)
+      GenerateSecret: false
+      # Auth flows to allow
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      # Token expiry
+      AccessTokenValidity: 1
+      IdTokenValidity: 1
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: hours
+        IdToken: hours
+        RefreshToken: days
+
+  # ============================================
+  # AUTH LAMBDA FUNCTIONS (no auth required on these)
+  # ============================================
+
+  # POST /auth/signup - Register a new user
+  SignUpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/auth/signUp.lambdaHandler
+      Environment:
+        Variables:
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:SignUp
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        SignUp:
+          Type: Api
+          Properties:
+            Path: /auth/signup
+            Method: post
+            Auth:
+              Authorizer: NONE
+
+  # POST /auth/signin - Sign in and get tokens
+  SignInFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/auth/signIn.lambdaHandler
+      Environment:
+        Variables:
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:InitiateAuth
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        SignIn:
+          Type: Api
+          Properties:
+            Path: /auth/signin
+            Method: post
+            Auth:
+              Authorizer: NONE
+
+  # POST /auth/confirm - Confirm sign up with verification code
+  ConfirmSignUpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/auth/confirmSignUp.lambdaHandler
+      Environment:
+        Variables:
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:ConfirmSignUp
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        ConfirmSignUp:
+          Type: Api
+          Properties:
+            Path: /auth/confirm
+            Method: post
+            Auth:
+              Authorizer: NONE
+
+  # POST /auth/forgot-password - Sends a reset code to email
+  ForgotPasswordFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/auth/forgotPassword.lambdaHandler
+      Environment:
+        Variables:
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:ForgotPassword
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        ForgotPassword:
+          Type: Api
+          Properties:
+            Path: /auth/forgot-password
+            Method: post
+            Auth:
+              Authorizer: NONE
+
+  # POST /auth/confirm-forgot-password - Resets password with the code
+  ConfirmForgotPasswordFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/auth/confirmForgotPassword.lambdaHandler
+      Environment:
+        Variables:
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:ConfirmForgotPassword
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        ConfirmForgotPassword:
+          Type: Api
+          Properties:
+            Path: /auth/confirm-forgot-password
+            Method: post
+            Auth:
+              Authorizer: NONE
+
+  # POST /auth/refresh - Get new tokens using a refresh token
+  RefreshTokenFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/auth/refreshToken.lambdaHandler
+      Environment:
+        Variables:
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:InitiateAuth
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        RefreshToken:
+          Type: Api
+          Properties:
+            Path: /auth/refresh
+            Method: post
+            Auth:
+              Authorizer: NONE
+
+  # POST /auth/change-password - Change password (requires authentication)
+  ChangePasswordFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/auth/changePassword.lambdaHandler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:ChangePassword
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        ChangePassword:
+          Type: Api
+          Properties:
+            Path: /auth/change-password
+            Method: post
+
+  # ============================================
+  # TASK LAMBDA FUNCTIONS (protected by Cognito)
   # ============================================
 
   # POST /tasks - Creates a new task and stores it in DynamoDB
-  # Only needs: dynamodb:PutItem
   CreateTaskFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -48,7 +274,6 @@ Resources:
             Method: post
 
   # GET /tasks - Retrieves all tasks from DynamoDB
-  # Only needs: dynamodb:Scan
   ListTasksFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -71,7 +296,6 @@ Resources:
             Method: get
 
   # GET /tasks/{id} - Retrieves a single task by ID from DynamoDB
-  # Only needs: dynamodb:GetItem
   GetTaskFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -94,7 +318,6 @@ Resources:
             Method: get
 
   # PUT /tasks/{id} - Updates an existing task's fields
-  # Needs: dynamodb:GetItem (to check existence) + dynamodb:UpdateItem
   UpdateTaskFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -118,7 +341,6 @@ Resources:
             Method: put
 
   # DELETE /tasks/{id} - Removes a task from DynamoDB and cleans up S3 attachment
-  # Needs: dynamodb:GetItem + dynamodb:DeleteItem + s3:DeleteObject
   DeleteTaskFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -147,7 +369,6 @@ Resources:
             Method: delete
 
   # POST /tasks/{id}/attachment - Uploads a file attachment to S3
-  # Needs: dynamodb:GetItem + dynamodb:UpdateItem (for metadata) + s3:PutObject
   UploadAttachmentFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -176,7 +397,6 @@ Resources:
             Method: post
 
   # GET /tasks/{id}/attachment - Gets a presigned download URL for the attachment
-  # Needs: dynamodb:GetItem (to find the S3 key) + s3:GetObject (to sign the URL)
   DownloadAttachmentFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -207,8 +427,6 @@ Resources:
   # DATABASE
   # ============================================
 
-  # DynamoDB table to store task records
-  # SimpleTable creates an on-demand table with a single primary key
   TasksTable:
     Type: AWS::Serverless::SimpleTable
     Properties:
@@ -220,18 +438,20 @@ Resources:
   # STORAGE
   # ============================================
 
-  # S3 bucket to store file attachments for tasks
   AttachmentsBucket:
     Type: AWS::S3::Bucket
 
-# Values printed after deployment — useful for knowing your API URL and resource names
+# Values printed after deployment
 Outputs:
   TasksApi:
     Description: API Gateway endpoint URL for Prod stage
-    Value: !Sub https://${ServerlessRestApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/Prod/tasks/
-  CreateTaskFunction:
-    Description: Create Task Lambda Function ARN
-    Value: !GetAtt CreateTaskFunction.Arn
+    Value: !Sub https://${ServerlessRestApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/Prod/
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: Cognito User Pool Client ID (use this in your frontend/testing)
+    Value: !Ref UserPoolClient
   TasksTableName:
     Description: DynamoDB Table name for tasks
     Value: !Ref TasksTable

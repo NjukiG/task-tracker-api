@@ -32,11 +32,18 @@ export const lambdaHandler = async (event) => {
     }
 
     // 2. Get file data from the request
-    // API Gateway sends binary data as base64-encoded string
-    const fileContent = Buffer.from(event.body, "base64");
-    const filename = event.headers["x-filename"] || "attachment";
+    // API Gateway may or may not base64-encode the body depending on content type
+    const fileContent = event.isBase64Encoded
+      ? Buffer.from(event.body, "base64")
+      : Buffer.from(event.body);
+    const filename =
+      event.headers["x-filename"] ||
+      event.headers["X-Filename"] ||
+      "attachment";
     const contentType =
-      event.headers["content-type"] || "application/octet-stream";
+      event.headers["content-type"] ||
+      event.headers["Content-Type"] ||
+      "application/octet-stream";
 
     // 3. Build the S3 key (path where file is stored)
     const s3Key = `tasks/${id}/${filename}`;
