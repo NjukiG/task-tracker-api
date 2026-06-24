@@ -1,0 +1,240 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: |
+  task-tracker-api
+  A serverless Task Tracker REST API built with AWS SAM for learning purposes.
+
+# Globals apply default settings to ALL Lambda functions in this template
+# so you don't have to repeat them for each function
+Globals:
+  Function:
+    Timeout: 20
+    Runtime: nodejs22.x
+    Architectures:
+      - x86_64
+  Api:
+    Cors:
+      AllowOrigin: "'*'"
+      AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+      AllowHeaders: "'Content-Type,x-filename'"
+
+Resources:
+
+  # ============================================
+  # LAMBDA FUNCTIONS (with least-privilege IAM)
+  # ============================================
+
+  # POST /tasks - Creates a new task and stores it in DynamoDB
+  # Only needs: dynamodb:PutItem
+  CreateTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/createTask.lambdaHandler
+      Environment:
+        Variables:
+          TASKS_TABLE: !Ref TasksTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt TasksTable.Arn
+      Events:
+        CreateTask:
+          Type: Api
+          Properties:
+            Path: /tasks
+            Method: post
+
+  # GET /tasks - Retrieves all tasks from DynamoDB
+  # Only needs: dynamodb:Scan
+  ListTasksFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/listTasks.lambdaHandler
+      Environment:
+        Variables:
+          TASKS_TABLE: !Ref TasksTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Scan
+              Resource: !GetAtt TasksTable.Arn
+      Events:
+        ListTasks:
+          Type: Api
+          Properties:
+            Path: /tasks
+            Method: get
+
+  # GET /tasks/{id} - Retrieves a single task by ID from DynamoDB
+  # Only needs: dynamodb:GetItem
+  GetTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/getTask.lambdaHandler
+      Environment:
+        Variables:
+          TASKS_TABLE: !Ref TasksTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt TasksTable.Arn
+      Events:
+        GetTask:
+          Type: Api
+          Properties:
+            Path: /tasks/{id}
+            Method: get
+
+  # PUT /tasks/{id} - Updates an existing task's fields
+  # Needs: dynamodb:GetItem (to check existence) + dynamodb:UpdateItem
+  UpdateTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/updateTask.lambdaHandler
+      Environment:
+        Variables:
+          TASKS_TABLE: !Ref TasksTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt TasksTable.Arn
+      Events:
+        UpdateTask:
+          Type: Api
+          Properties:
+            Path: /tasks/{id}
+            Method: put
+
+  # DELETE /tasks/{id} - Removes a task from DynamoDB and cleans up S3 attachment
+  # Needs: dynamodb:GetItem + dynamodb:DeleteItem + s3:DeleteObject
+  DeleteTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/deleteTask.lambdaHandler
+      Environment:
+        Variables:
+          TASKS_TABLE: !Ref TasksTable
+          ATTACHMENTS_BUCKET: !Ref AttachmentsBucket
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:DeleteItem
+              Resource: !GetAtt TasksTable.Arn
+            - Effect: Allow
+              Action:
+                - s3:DeleteObject
+              Resource: !Sub ${AttachmentsBucket.Arn}/*
+      Events:
+        DeleteTask:
+          Type: Api
+          Properties:
+            Path: /tasks/{id}
+            Method: delete
+
+  # POST /tasks/{id}/attachment - Uploads a file attachment to S3
+  # Needs: dynamodb:GetItem + dynamodb:UpdateItem (for metadata) + s3:PutObject
+  UploadAttachmentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/uploadAttachment.lambdaHandler
+      Environment:
+        Variables:
+          TASKS_TABLE: !Ref TasksTable
+          ATTACHMENTS_BUCKET: !Ref AttachmentsBucket
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt TasksTable.Arn
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub ${AttachmentsBucket.Arn}/*
+      Events:
+        UploadAttachment:
+          Type: Api
+          Properties:
+            Path: /tasks/{id}/attachment
+            Method: post
+
+  # GET /tasks/{id}/attachment - Gets a presigned download URL for the attachment
+  # Needs: dynamodb:GetItem (to find the S3 key) + s3:GetObject (to sign the URL)
+  DownloadAttachmentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/downloadAttachment.lambdaHandler
+      Environment:
+        Variables:
+          TASKS_TABLE: !Ref TasksTable
+          ATTACHMENTS_BUCKET: !Ref AttachmentsBucket
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt TasksTable.Arn
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub ${AttachmentsBucket.Arn}/*
+      Events:
+        DownloadAttachment:
+          Type: Api
+          Properties:
+            Path: /tasks/{id}/attachment
+            Method: get
+
+  # ============================================
+  # DATABASE
+  # ============================================
+
+  # DynamoDB table to store task records
+  # SimpleTable creates an on-demand table with a single primary key
+  TasksTable:
+    Type: AWS::Serverless::SimpleTable
+    Properties:
+      PrimaryKey:
+        Name: id
+        Type: String
+
+  # ============================================
+  # STORAGE
+  # ============================================
+
+  # S3 bucket to store file attachments for tasks
+  AttachmentsBucket:
+    Type: AWS::S3::Bucket
+
+# Values printed after deployment — useful for knowing your API URL and resource names
+Outputs:
+  TasksApi:
+    Description: API Gateway endpoint URL for Prod stage
+    Value: !Sub https://${ServerlessRestApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/Prod/tasks/
+  CreateTaskFunction:
+    Description: Create Task Lambda Function ARN
+    Value: !GetAtt CreateTaskFunction.Arn
+  TasksTableName:
+    Description: DynamoDB Table name for tasks
+    Value: !Ref TasksTable
+  AttachmentsBucketName:
+    Description: S3 Bucket name for attachments
+    Value: !Ref AttachmentsBucket
